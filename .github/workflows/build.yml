@@ -1,0 +1,79 @@
+name: Build QuranApp APK with Audio
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: # تشغيل يدوي من تبويب Actions
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: 1. سحب كود المشروع
+        uses: actions/checkout@v4
+
+      - name: 2. فك الضغط التلقائي (في حال رفعت المشروع مضغوطاً)
+        run: |
+          if [ -f "QuranApp.zip" ]; then
+            unzip -q QuranApp.zip
+            cp -rn QuranApp/. .        # النقطة تنسخ الملفات المخفية أيضاً
+            rm -rf QuranApp QuranApp.zip
+          fi
+
+      - name: 3. إعداد بيئة الجافا (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 4. تثبيت أداة تحويل الصوت (FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg curl
+
+      - name: 5. استرجاع الصوت من الكاش (إن وُجد)
+        id: audiocache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/src/main/assets/audio
+          key: audio-husary-opus-18k-v1
+
+      - name: 6. تحميل وتجهيز ملفات الصوت بصيغة Opus
+        if: steps.audiocache.outputs.cache-hit != 'true'
+        run: bash tools/fetch_audio.sh
+
+      - name: 7. حفظ الصوت في الكاش
+        if: steps.audiocache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/src/main/assets/audio
+          key: audio-husary-opus-18k-v1
+
+      - name: 8. التأكد من وجود الصوت قبل البناء
+        run: |
+          N=$(find app/src/main/assets/audio -name '*.opus' | wc -l)
+          echo "ملفات opus: $N"
+          [ "$N" -gt 0 ] || { echo "::error::لا توجد ملفات صوتية"; exit 1; }
+
+      # لا يوجد gradlew في المشروع، لذلك نثبّت Gradle 8.7 (المطلوب لـ AGP 8.5.2)
+      - name: 9. إعداد Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 10. بناء ملف APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: 11. التأكد أن الصوت داخل الـ APK
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          echo "opus داخل APK: $(unzip -l "$APK" | grep -c 'assets/audio/.*\.opus' || true)"
+
+      - name: 12. رفع ملف APK الجاهز للتحميل
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuranApp-Full-With-Audio
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
